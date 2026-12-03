@@ -594,13 +594,13 @@ Account matchingEngine::getAccount(uint64_t accountID) {
 }
 
 DepthSnapshot matchingEngine::getDepth(uint32_t tickerID) {
-    std::lock_guard<std::mutex> lock(engineMutex);
+    std::lock_guard<std::recursive_mutex> lock(engineMutex);
     if (tickerID < 1 || tickerID > NUM_TICKERS) tickerID = 1;
     return currentDepth[tickerID];
 }
 
 void matchingEngine::updateDepthSnapshot() {
-    std::lock_guard<std::mutex> lock(engineMutex);
+    std::lock_guard<std::recursive_mutex> lock(engineMutex);
     for (uint32_t t = 1; t <= NUM_TICKERS; t++) {
         OrderBook& book = orderBooks[t];
         DepthSnapshot& snap = currentDepth[t];
@@ -639,7 +639,7 @@ void matchingEngine::checkExpiration(uint64_t currentTime) {
 }
 
 void matchingEngine::executeOrder(Order order, std::vector<Trade>& trades) {
-    std::lock_guard<std::mutex> lock(engineMutex);
+    std::lock_guard<std::recursive_mutex> lock(engineMutex);
 
     if (order.tickerID < 1 || order.tickerID > NUM_TICKERS) {
         order.tickerID = 1;
@@ -774,7 +774,7 @@ void matchingEngine::executeOrder(Order order, std::vector<Trade>& trades) {
 }
 
 bool matchingEngine::executeCancel(uint64_t cancelOrderID) {
-    std::lock_guard<std::mutex> lock(engineMutex);
+    std::lock_guard<std::recursive_mutex> lock(engineMutex);
 
     auto itTicker = orderToTicker.find(cancelOrderID);
     if (itTicker == orderToTicker.end()) {
@@ -875,6 +875,10 @@ void matchingEngine::recoverFromWAL(const std::string& path) {
             Order order = cmd.orderPayload;
             if (order.tickerID == 0) order.tickerID = 1;
             Worker& worker = getWorker(order.accountID);
+            uint64_t counter = order.orderID >> 3;
+            if (counter >= worker.orderCounter) {
+                worker.orderCounter = counter + 1;
+            }
             std::string err;
             worker.lockEscrow(order, err);
             std::vector<Trade> trades;
@@ -891,7 +895,7 @@ void matchingEngine::recoverFromWAL(const std::string& path) {
 }
 
 void matchingEngine::printOrderBook(uint32_t tickerID) {
-    std::lock_guard<std::mutex> lock(engineMutex);
+    std::lock_guard<std::recursive_mutex> lock(engineMutex);
     uint32_t start = (tickerID >= 1 && tickerID <= NUM_TICKERS) ? tickerID : 1;
     uint32_t end = (tickerID >= 1 && tickerID <= NUM_TICKERS) ? tickerID : NUM_TICKERS;
 

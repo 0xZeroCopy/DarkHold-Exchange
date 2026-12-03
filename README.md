@@ -1,440 +1,497 @@
 # DarkHold Exchange
 
-A high-performance, secondary-market ticket exchange engineered to eliminate scalpers and bot manipulation for limited-edition festival passes. It combines an asynchronous multi-threaded C++ matching engine, a Node.js gateway (handling JWT authentication, MongoDB account persistence, JSON parsing, rate limiting, dynamic price collars, and WebSocket streaming), and an optimistic React trading UI.
+A high-performance, secondary-market ticket exchange engineered to eliminate predatory scalping and bot manipulation for limited-edition event passes. It combines a multi-threaded C++17 matching engine (`epoll`/`eventfd`), a low-latency Node.js WebSocket/REST gateway (JWT authentication, MongoDB persistence with in-memory fallback, Token Bucket rate limiting, and dynamic price collars), and a crisp white-canvas React 18 trading UI.
+
+---
+
+## System Architecture
 
 ```
 +---------------------------------------------------------------------------------------+
 |                                    React Frontend UI                                  |
-|         (Optimistic Updates, Order Book Ladder, SVG Depth Chart, JWT Auth Gate)       |
-|         Theme: #a5a79b (bg) | #590907 (primary surfaces) | #ebd2b5 (accent)           |
+|  * High-Contrast Grayscale UI (#f4f4f5 Canvas / #ffffff Cards / #18181b Ink)         |
+|  * Per-Ticker Depth Isolation (depthByTicker), Click-to-Fill Ladder, SVG Depth Chart  |
+|  * Session-Scoped JWT AuthGate & Multi-Ticker Balance / Ledger Sync                   |
 +---------------------------------------------------------------------------------------+
                                            |
                               WebSocket / HTTP (Port 5000)
                                            v
 +---------------------------------------------------------------------------------------+
 |                                  Node.js Gateway                                      |
-|  * JWT Auth & Account Authorization        * MongoDB User & Ledger Persistence        |
-|  * Token Bucket Rate Limiting (Per IP/Acc) * JSON Parsing & Wire Struct Serialization |
-|  * Anti-Scalping Dynamic Price Collars     * WebSocket Depth & Trade Broadcasting     |
-|  * In-Memory Fallback User Store           * High-Throughput FIFO TCP Client Queue    |
+|  * JWT Auth & Account Mapping              * MongoDB Persistence + In-Memory Fallback |
+|  * Per-Account TokenBucket Rate Limiter    * Anti-Scalping Dynamic Price Collars      |
+|  * FIFO Async EngineClient TCP Queue       * 25ms Throttled O(1) Depth Broadcasting   |
 +---------------------------------------------------------------------------------------+
                                            |
-                              TCP AF_INET Port 9000
+                              TCP AF_INET 127.0.0.1:9000
                       (55-Byte Packed Binary Command Packets)
                                            v
 +---------------------------------------------------------------------------------------+
-|                            C++ Matching Engine (Linux / WSL)                          |
+|                            C++ Matching Engine (Linux / WSL 2)                        |
 |                                                                                       |
 |   +-------------------------------------------------------------------------------+   |
-|   |                    8 Dedicated Worker Threads (Account Sharded)               |   |
-|   |  * Account Ownership (accountID % 8)     * Locked In-Memory Escrow Check      |   |
-|   |  * Epoll Wait Loop (Non-blocking)        * WAL Logging (Async Writer Queue)   |   |
-|   |  * OrderID Generation ((cnt<<3) | wId)   * Async Heap Job Handoff to Engine   |   |
-|   |  * Response Queue TCP Fills / Deletes                                         |   |
+|   |                    8 Sharded Worker Threads (accountID % 8)                   |   |
+|   |  * Isolated Account Maps + accountMtx    * Authoritative Cash/Ticket Escrow   |   |
+|   |  * Non-Blocking epoll + eventfd Loop     * WAL Enqueue Prior to Matching      |
+|   |  * OrderID Bit-Packing ((cnt<<3)|wId)    * TCP Response Dispatch (F / X / B)  |
 |   +-------------------------------------------------------------------------------+   |
 |                                     |                   ^                             |
 |                           EngineJob* (Heap)      ResponseQueue*                       |
 |                                     v                   |                             |
 |   +-------------------------------------------------------------------------------+   |
-|   |                       Main Matching Engine Thread                             |   |
-|   |  * 5 Isolated Order Books (TICKER_1..5)  * Price-Time Priority Matching       |   |
-|   |  * Order-to-Ticker Fast Map O(1) Cancel  * Price Collar Enforcement (<= $200) |   |
-|   |  * Vector-based FIFO Expiry Queue        * Price-Improvement Refunds          |   |
+|   |                       Central Matching Engine Thread                          |   |
+|   |  * 5 Isolated OrderBook Instances        * Price-Time Priority Matching       |
+|   |  * O(1) Cancel via activeOrders Iterators * std::recursive_mutex Safety       |
+|   |  * Uniform 10-min FIFO Expiry Queue      * Maker-Price Execution & Refunds    |
 |   +-------------------------------------------------------------------------------+   |
 |            |                                                    |                     |
 |            v                                                    v                     |
 |   +------------------+                                 +------------------+           |
 |   | WAL Disk Writer  |                                 | Depth Snapshot   |           |
-|   | (Async Batch fs) |                                 | (100ms Thread)   |           |
+|   | (WalQueue Thread)|                                 | (100ms Thread)   |           |
 |   +------------------+                                 +------------------+           |
 +---------------------------------------------------------------------------------------+
 ```
 
 ---
 
-## AI Accelerators & Tooling Disclosure
+## Class Diagrams
 
-Portions of this codebase, architecture implementation, multi-threaded concurrency debugging, and load testing infrastructure were developed with the assistance of modern AI accelerators:
-* **Google Gemini & Anthropic Claude**: Used as AI accelerators for generating architecture patterns, debugging complex `epoll`/`pthread` race conditions (such as worker sentinel alignment and TCP socket queuing under high burst load), refining 55-byte binary buffer packing, crafting responsive frontend UI components, and generating end-to-end `k6` load testing suites.
-* **AI-Generated Test Scripts**: The complete end-to-end load testing scripts in [`k6/pipeline_load_test.js`](k6/pipeline_load_test.js) and [`k6/ws_high_concurrency.js`](k6/ws_high_concurrency.js) were generated with AI assistance to validate system resilience, dynamic collar rejection, and WebSocket matching throughput under high concurrent load.
+### 1. C++ Matching Engine Core (`cpp-engine/include/engine.h`)
+
+```mermaid
+classDiagram
+    class matchingEngine {
+        -vector~ExpiryRecord~ expireQueue
+        -long long tradeID
+        -uint64_t nextSequenceNumber
+        -bool isRecovering
+        -OrderBook orderBooks[6]
+        -unordered_map~uint64_t, uint32_t~ orderToTicker
+        -Worker workers[8]
+        -EngineQueue engineQueue
+        -WalQueue walQueue
+        -DepthSnapshot currentDepth[6]
+        -recursive_mutex engineMutex
+        +start() void
+        +stop() void
+        +runEngine() void
+        +runWalWriter() void
+        +updateDepthSnapshot() void
+        +getWorker(accountID) Worker&
+        +getAccount(accountID) Account
+        +executeOrder(order, trades) void
+        +executeCancel(cancelOrderID) bool
+        +checkExpiration(currentTime) void
+        +submitJobToWorker(cmd, clientFd) void
+        +submitJobToEngine(job) void
+        +logWal(cmd) void
+        +placeOrderDirect(order, now, trades, errorMsg) bool
+        +cancelOrderDirect(cancelOrderID) bool
+        +recoverFromWAL(path) void
+        +getDepth(tickerID) DepthSnapshot
+    }
+
+    class Worker {
+        +int workerID
+        +uint64_t orderCounter
+        +unordered_map~uint64_t, Account~ accounts
+        +mutex accountMtx
+        +WorkerQueue workerQueue
+        +ResponseQueue responseQueue
+        +int epollFd
+        +thread workerThread
+        +matchingEngine* engine
+        +start() void
+        +stop() void
+        +run() void
+        +getAccountCopy(accountID) Account
+        +lockEscrow(order, errorMsg) bool
+        +releaseEscrow(accountID, isBuy, price, qty, tickerID) void
+        +applyTrade(trade, isBuyer) void
+        +makeOrderID() uint64_t
+    }
+
+    class OrderBook {
+        +uint32_t tickerID
+        +uint32_t lastTradedPrice
+        +map~uint32_t, Level, greater~ priceLevelsBuy
+        +map~uint32_t, Level~ priceLevelsSell
+        +unordered_map~uint64_t, pair~ activeOrders
+        +unordered_map~uint64_t, bool~ orderSide
+        +unordered_map~uint64_t, uint32_t~ originalLimitPrice
+    }
+
+    class Account {
+        +uint64_t accountID
+        +uint64_t availableCash
+        +uint64_t heldCash
+        +uint32_t availableTickets[6]
+        +uint32_t heldTickets[6]
+        +int openOrders
+    }
+
+    class Command {
+        +uint64_t sequenceNumber
+        +CommandType type
+        +uint64_t cancelOrderID
+        +Order orderPayload
+        +uint64_t now
+    }
+
+    class Order {
+        +uint64_t orderID
+        +uint32_t quantityRemaining
+        +uint32_t price
+        +uint8_t isBuy
+        +uint64_t accountID
+        +uint64_t expiresAt
+        +uint8_t isMarket
+        +uint32_t tickerID
+    }
+
+    class Trade {
+        +long long tradeID
+        +uint64_t buyOrderID
+        +uint64_t sellOrderID
+        +uint32_t quantityFulfilled
+        +uint32_t price
+        +uint64_t buyerID
+        +uint64_t sellerID
+        +uint32_t buyerLimitPrice
+        +uint32_t tickerID
+    }
+
+    class EngineJob {
+        +Command cmd
+        +int workerID
+        +int clientFd
+        +bool done
+        +vector~Trade~ trades
+        +bool cancelSuccess
+    }
+
+    class WorkerQueue {
+        +vector~WorkerJob~ jobs
+        +mutex mtx
+        +int eventFd
+        +push(job) void
+        +pop(job) bool
+    }
+
+    class EngineQueue {
+        +vector~EngineJob*~ jobs
+        +mutex mtx
+        +int eventFd
+        +push(job) void
+        +pop(job) bool
+    }
+
+    class ResponseQueue {
+        +vector~EngineJob*~ jobs
+        +mutex mtx
+        +int eventFd
+        +push(job) void
+        +pop(job) bool
+    }
+
+    class WalQueue {
+        +vector~Command~ items
+        +mutex mtx
+        +int eventFd
+        +push(cmd) void
+        +pop(cmd) bool
+    }
+
+    matchingEngine "1" *-- "8" Worker : owns shards
+    matchingEngine "1" *-- "6" OrderBook : isolates books (1..5)
+    matchingEngine "1" *-- "1" EngineQueue : consumes
+    matchingEngine "1" *-- "1" WalQueue : persists
+    Worker "1" *-- "1" WorkerQueue : receives TCP jobs
+    Worker "1" *-- "1" ResponseQueue : receives matches
+    Worker "1" o-- "*" Account : guards via accountMtx
+    OrderBook "1" o-- "*" Order : price-time FIFO
+    Command *-- Order : union payload (55B)
+    EngineJob *-- Command
+    EngineJob "1" o-- "*" Trade : outputs fills
+```
+
+### 2. Node.js Gateway & Persistence Models (`backend/`)
+
+```mermaid
+classDiagram
+    class EngineClient {
+        +string host
+        +number port
+        +boolean connected
+        +Socket socket
+        +string buffer
+        +number seq
+        +Object pending
+        +Array queue
+        +connect() void
+        +processQueue() void
+        +dispatch(req) void
+        +onData(chunk) void
+        +request(frames, expectTag, expectCount) Promise
+        +submitOrder(params) Promise
+        +cancelOrder(orderId) Promise
+        +getBalance(accountId, tickerId) Promise
+        +getDepth(tickerId) Promise
+    }
+
+    class TokenBucket {
+        +number capacity
+        +number tokens
+        +number refillPerSec
+        +number lastRefill
+        +tryConsume(count) boolean
+    }
+
+    class User {
+        +Number accountId
+        +String username
+        +String passwordHash
+        +String name
+        +Object balances
+    }
+
+    class Credential {
+        +Number accountId
+        +String username
+        +String passwordHash
+        +Date createdAt
+    }
+
+    class OrderModel {
+        +Number orderId
+        +Number accountId
+        +Boolean isBuy
+        +Number price
+        +Number quantity
+        +Number quantityRemaining
+        +String status
+        +Date createdAt
+        +Date expiresAt
+    }
+
+    class TradeModel {
+        +Number tradeId
+        +Number buyOrderId
+        +Number sellOrderId
+        +Number buyerId
+        +Number sellerId
+        +Number price
+        +Number quantity
+        +Date timestamp
+    }
+
+    class EventModel {
+        +Number tickerId
+        +String symbol
+        +String title
+        +Number faceValue
+        +Number collarMultiplier
+        +Number maxCollarPrice
+        +Number totalTickets
+        +Date eventDate
+    }
+
+    EngineClient --|> EventEmitter : extends
+```
 
 ---
 
-## Libraries, Frameworks & Tooling
+## End-to-End Execution Pipeline
 
-| Tier | Component / Technology | Purpose & Rationale |
-| :--- | :--- | :--- |
-| **Engine** | **C++17 / GCC (`g++`)** | Compiled with `-O2 -pthread -Wall`. High-throughput matching logic with deterministic zero-allocation execution paths. |
-| **Engine** | **POSIX `epoll` & `eventfd`** | Edge-triggered I/O multiplexing across 8 dedicated worker threads and non-blocking inter-thread notification queues. |
-| **Engine** | **POSIX `pthread`** | Native thread primitives for worker sharding, matching engine loop, async WAL writer, and depth snapshot threads. |
-| **Engine** | **TCP Sockets (`TCP_NODELAY`)** | Disables Nagle's algorithm for microsecond binary command transmission on port 9000. |
-| **Gateway** | **Node.js (v18+)** | Asynchronous JavaScript runtime serving as the boundary gateway and protocol translator. |
-| **Gateway** | **Express.js** | Minimalist web framework providing REST authentication routes and dynamic price collar configuration endpoints. |
-| **Gateway** | **`ws` (WebSocket)** | Fast, RFC 6455-compliant WebSocket server streaming real-time order books, trades, and balances. |
-| **Gateway** | **`jsonwebtoken`** | Stateless HMAC-SHA256 JWT generation and verification for secure API and WebSocket access. |
-| **Gateway** | **`bcryptjs`** | Salted password hashing (10 rounds) for persistent trader security. |
-| **Gateway** | **Mongoose / MongoDB** | ODM for document persistence with automatic in-memory fallback store when local MongoDB daemon is unavailable. |
-| **Frontend**| **React 18** | Declarative trading interface with optimistic updates, component modularity, and custom hooks. |
-| **Frontend**| **Vite** | Modern, instantaneous ES-module build tool and dev server. |
-| **Frontend**| **Tailwind CSS** | Utility-first styling implementing custom `#a5a79b` (bg), `#590907` (primary surfaces), and `#ebd2b5` (accent) theme. |
-| **Testing** | **Grafana `k6` (v0.54.0)** | Developer-centric, high-performance load testing engine for REST and real-time WebSocket protocol validation. |
-| **OS**      | **Linux / WSL 2** | Native POSIX environment targeting x86_64 Linux kernel with `epoll` and `eventfd`. |
+```mermaid
+sequenceDiagram
+    participant UI as React UI
+    participant GW as Node Gateway (:5000)
+    participant W as C++ Worker (accID % 8)
+    participant WAL as WAL Writer Thread
+    participant ME as Matching Engine Thread
+
+    UI->>GW: WS SUBMIT_ORDER (tickerId, isBuy, price, qty)
+    GW->>GW: Check TokenBucket(accountId) & Price Collar <= maxPrice
+    GW-->>UI: ORDER_ACCEPTED (optimistic UI row)
+    GW->>W: TCP 55B PLACE_ORDER + Sentinel CANCEL_ORDER
+    W->>W: lockEscrow() under accountMtx & makeOrderID()
+    W->>WAL: logWal(cmd) before matching
+    W->>ME: submitJobToEngine(EngineJob*) via eventfd
+    ME->>ME: checkExpiration(now) & executeOrder() under engineMutex
+    ME->>W: applyTrade(makerPrice) & refund (buyerLimit - matchPrice)
+    ME-->>W: push(EngineJob*) to ResponseQueue via eventfd
+    W-->>GW: TCP "F <tradeId> <price> <qty>\n" + "X none\n"
+    GW-->>UI: ORDER_UPDATE + TRADE_EXECUTED + 25ms Throttled DEPTH_SNAPSHOT
+```
+
+---
+
+## Architectural Choices, Tradeoffs & Alternatives
+
+| Component | Design Choice | Rationale & Tradeoffs | Alternative Rejected |
+| :--- | :--- | :--- | :--- |
+| **Account Balance Thread-Safety** | **8 Sharded Worker Threads (`accountID % 8`) + per-worker `std::mutex accountMtx`** | **Rationale**: Partitions accounts cleanly so worker ingress and escrow validation rarely contend. Matching thread settles trades back onto buyer/seller workers safely.<br>**Tradeoff**: Account routing depends on deterministic modulo hashing. | Global lock across all accounts (high contention) or thread-per-connection (OS context-switch overhead). |
+| **Matching Engine Re-Entrancy** | **`std::recursive_mutex engineMutex`** | **Rationale**: During `executeOrder()` (and WAL recovery), `checkExpiration()` invokes `executeCancel()` on the same thread to prune stale orders. Recursive locking eliminates self-deadlock on recovery or expiry sweeps.<br>**Tradeoff**: Negligible uncontended overhead vs splitting internal unlocked helpers. | Non-recursive `std::mutex` (caused deadlock on WAL startup when expired orders existed). |
+| **Order Book Data Structure** | **`std::map` Price Levels + `std::list` FIFO Queues + `unordered_map` Iterators** | **Rationale**: Ordered price levels give $O(1)$ best bid/ask access (`begin()`), FIFO `std::list` preserves strict time priority, and storing list iterators in `activeOrders` guarantees $O(1)$ cancellation.<br>**Tradeoff**: Pointer-chasing across heap-allocated list nodes vs flat price arrays. | Flat ring buffers (complex dynamic resizing across arbitrary prices) or vector scans ($O(N)$ cancel). |
+| **Inter-Thread Wakeups** | **Mutex Queues + Linux `eventfd` + `epoll_wait`** | **Rationale**: Integrates kernel notification descriptors directly into worker and engine `epoll_wait` event loops with zero busy-spinning CPU burn.<br>**Tradeoff**: Linux-specific (`sys/epoll.h`, `sys/eventfd.h`), requiring WSL 2 or Docker on Windows. | Spinlock polling (burns 100% CPU cores) or lock-free MPSC ring buffers (harder to multiplex with TCP fds). |
+| **Order Expiration** | **Uniform FIFO `expireQueue` Vector (`EXPIRY_DURATION = 600,000 ms`)** | **Rationale**: All orders share a uniform 10-minute TTL, so expiration timestamps are monotonically non-decreasing. Front checks take $O(1)$ amortized time with lazy cleanup on `executeCancel`.<br>**Tradeoff**: Manually cancelled orders remain in the vector until their timestamp reaches the front. | Min-heap / `std::priority_queue` ($O(\log N)$ push/pop overhead on every order). |
+| **Wire Protocol** | **55-Byte `#pragma pack(push, 1)` Binary Frames + Sentinel Framing** | **Rationale**: Exact byte alignment between C++ `struct Command` and Node.js `Buffer` eliminates serialization parsing overhead. Appending an in-order sentinel `CANCEL_ORDER` flushes all fills cleanly before returning.<br>**Tradeoff**: Struct byte offsets must remain locked across C++ and Node.js. | JSON or Protobuf (significant parsing latency and GC allocation pressure on the hot path). |
+| **Trade Execution Price & Escrow** | **Maker Price Execution (`bestOrder.price`) + Authoritative C++ Escrow** | **Rationale**: Aggressive buy orders crossing a lower resting ask execute at the resting seller's price and immediately refund `(buyerLimitPrice - matchPrice) * qty` back to `availableCash`. Gateway never trusts client balances.<br>**Tradeoff**: Gateway queries live balances asynchronously (`GET_BALANCE`). | Taker-price execution (unfair to buyers) or gateway-side balance locking (split-brain risk). |
+| **Write-Ahead Logging (WAL)** | **Async `WalQueue` Dedicated Writer Thread (`logWal` before matching)** | **Rationale**: Appends commands after `lockEscrow` and `orderID` assignment, before matching, keeping disk flush latency off the critical worker/engine hot path while syncing `worker.orderCounter` on `recoverFromWAL`.<br>**Tradeoff**: Unflushed records in the async queue could be lost on sudden power failure without `fsync` per frame. | Synchronous blocking `fsync()` on every order (reduces throughput to disk IOPS limits). |
+| **Gateway Concurrency & Fan-Out** | **25ms Throttled `DEPTH_SNAPSHOT` + $O(1)$ `activeOrders` Pool** | **Rationale**: Coalesces rapid bursts of depth updates every 25ms and computes top-10 levels exclusively from live open orders rather than scanning historical order arrays.<br>**Tradeoff**: UI depth ladder refreshes at up to 40 Hz instead of per-microsecond ticks. | Immediate unthrottled broadcast on every fill (saturates WebSocket buffers under burst load). |
+| **Frontend State Isolation** | **Per-Ticker `depthByTicker` Map & Ticker-Scoped Trades** | **Rationale**: Keeps `OrderBookLadder`, `DepthChart`, `Last Price`, and `Recent Trades` strictly isolated per selected ticker (`TICK-1`..`TICK-5`), preventing cross-ticker `DEPTH_SNAPSHOT` broadcasts from overwriting the active view.<br>**Tradeoff**: Minor client-side memory to cache all 5 ticker snapshots simultaneously. | Single shared depth object (cross-ticker UI flickering whenever another ticker trades). |
 
 ---
 
 ## Anti-Scalping Dynamic Price Collars
 
-Secondary ticket resale markets suffer heavily from predatory bot-scalping, where high-demand tickets are immediately cornered and marked up by $500\%\text{--}1000\%$. 
+Secondary ticket resale markets suffer from bot-driven price gouging. DarkHold enforces **Dynamic Price Collars** tied directly to each ticket tier's original face value ($F_v$):
 
-DarkHold Exchange enforces **Dynamic Price Collars** tied directly to each ticket tier's original face value ($F_v$):
+$$\text{Max Price Ceiling} = \lfloor \text{FaceValue}(T) \times \text{CollarMultiplier} \rfloor$$
 
-$$\text{Dynamic Price Ceiling} = \lfloor \text{FaceValue}(T) \times \text{CollarMultiplier} \rfloor$$
+* Default multiplier: **$2.0\times$ face value** (capped by the engine's `MAX_PRICE = 200` invariant).
+* **5 Isolated Ticket Tiers**:
 
-* Default collar multiplier is strictly capped at **$2.0\times$ face value** ($200\%$ limit).
-* **5 Ticket Tiers with Dynamic Price Collars**:
-  * **TICK-1 (VIP Pass)**: Original face value **$\$100$** $\rightarrow$ Max Price Ceiling **$\$200$**
-  * **TICK-2 (General Admission)**: Original face value **$\$50$** $\rightarrow$ Max Price Ceiling **$\$100$**
-  * **TICK-3 (Early Bird)**: Original face value **$\$40$** $\rightarrow$ Max Price Ceiling **$\$80$**
-  * **TICK-4 (Backstage Access)**: Original face value **$\$80$** $\rightarrow$ Max Price Ceiling **$\$160$**
-  * **TICK-5 (Balcony Tier)**: Original face value **$\$30$** $\rightarrow$ Max Price Ceiling **$\$60$**
+| Ticker ID | Symbol | Tier Name | Face Value | Default Ceiling ($2.0\times$) |
+| :--- | :--- | :--- | :--- | :--- |
+| `1` | `TICK-1` | VIP Pass | `$100` | `$200` |
+| `2` | `TICK-2` | General Admission | `$50` | `$100` |
+| `3` | `TICK-3` | Early Bird | `$40` | `$80` |
+| `4` | `TICK-4` | Backstage Access | `$80` | `$160` |
+| `5` | `TICK-5` | Balcony Tier | `$30` | `$60` |
 
-### Multi-Tier Collar Enforcement:
-1. **Frontend Pre-Validation**: The UI dynamically updates the price input constraint (`max={currentCollar.maxPrice}`) and provides real-time collar indicators. Switching between tickers automatically resets or clamps out-of-range prices.
-2. **Gateway Pre-Trade Rejection**: Any order received via WebSocket exceeding the tier's dynamic collar is instantly rejected with `Price collar violation: TICK-X price ($P) exceeds anti-scalping price ceiling of $M...`, blocking the order from ever entering the order book.
-3. **C++ Engine Invariant**: The C++ matching engine hardware layer enforces `MAX_PRICE = 200` limit across all structures.
-4. **REST API Management**:
-   * `GET /api/config/collars`: Fetches live collar rules, face values, and price ceilings.
-   * `PUT /api/config/collars/:tickerId`: Dynamically tunes collar parameters at runtime and broadcasts updates over WebSocket.
+* **Dynamic Runtime Tuning**: `PUT /api/config/collars/:tickerId` accepts `{ faceValue, collarMultiplier }`, updates `TICKER_COLLARS` and `cachedCollarsJson`, and broadcasts `{ type: 'COLLAR_UPDATE', tickerId, collar }` over WebSocket to update UI input bounds live.
 
 ---
 
-## Cross-Platform & Windows Compatibility Analysis
+## Frontend UI & Visual System
 
-### Architectural Assessment
-DarkHold Exchange is split across three tiers, each with distinct platform requirements:
-
-1. **Frontend (`frontend/`)**: **100% Cross-Platform Native**
-   - Built on React 18 and Vite.
-   - Runs identically on Windows, macOS, and Linux without modification (`npm run dev`, `npm run build`).
-
-2. **Backend Gateway (`backend/`)**: **100% Cross-Platform Native**
-   - Built on Node.js using standard platform-agnostic APIs (`http`, `ws`, `net`).
-   - Runs out of the box on Windows (cmd/PowerShell), macOS, and Linux (`npm start`).
-
-3. **C++ Matching Engine (`cpp-engine/`)**: **Linux POSIX-Native (with WSL 2 / Docker on Windows)**
-   - The matching engine is tightly coupled to Linux kernel-level primitives for ultra-low latency execution:
-     - `sys/epoll.h` (`epoll_create1`, `epoll_ctl`, `epoll_wait`): Edge-triggered I/O multiplexing across 8 worker threads.
-     - `sys/eventfd.h` (`eventfd`, `EFD_NONBLOCK`): Non-blocking, zero-allocation kernel notification objects between worker queues and the central matching engine.
-     - POSIX socket semantics (`read`, `write`, `close`, `sockaddr_in`).
-
-### Why Native Win32 Porting Was Not Performed
-The user's directive explicitly stated: *"Also, if possible, can you make it cross platform please? Like so that it runs on Windows as well? If it is hard, don't do that"*.
-
-A native Win32 port (compiling with MSVC or MinGW without WSL) is technically complex and introduces significant performance compromises:
-* Windows lacks `epoll` and `eventfd`. Supporting native Win32 requires rewriting the entire networking and concurrency core to use **Windows I/O Completion Ports (IOCP)** (`CreateIoCompletionPort`, `GetQueuedCompletionStatusEx`, `WSARecv`, `WSASend`) and Win32 synchronization events (`CreateEvent`, `SetEvent`, `WaitForMultipleObjects`).
-* IOCP operates on a proactive completion model rather than an edge-triggered readiness model (`epoll`), which fundamentally alters thread scheduling, memory ownership of socket buffers, and CPU cache locality.
-* Therefore, per instructions, a fragile Win32 IOCP re-architecture was intentionally avoided.
-
-### How to Run DarkHold Exchange on Windows
-Windows developers run DarkHold Exchange seamlessly with full bare-metal performance using either:
-
-1. **WSL 2 (Recommended)**:
-   - Microsoft's official Windows Subsystem for Linux (WSL 2) runs a genuine Linux kernel with complete native support for `epoll` and `eventfd`.
-   - Windows automatically forwards `localhost:9000` and `localhost:5000` between WSL 2 and Windows, meaning you can run the engine in WSL while running the React frontend in Windows Chrome/Edge.
-   ```powershell
-   # In Windows PowerShell:
-   wsl --install -d Ubuntu
-   wsl
-   cd /mnt/c/Users/<YourUser>/DarkHold-Exchange
-   make -C cpp-engine
-   ./cpp-engine/engine
-   ```
-
-2. **Docker Desktop on Windows**:
-   - Runs the engine inside a lightweight Linux container powered by the WSL 2 backend.
+The React 18 + Tailwind CSS interface uses a **Simple Monochrome Grayscale Theme** without altering the 3-column trading grid:
+* **Canvas & Panels**: Light neutral grey backdrop (`#f4f4f5` / `bg-zinc-100`) paired with crisp white cards (`#ffffff` / `bg-white`), soft borders (`border-zinc-200`), and subtle shadows (`shadow-sm`).
+* **Typography & Shades of Grey**: Deep charcoal (`#18181b` / `text-zinc-900`) for primary values and CTAs, medium grey (`text-zinc-600` / `text-zinc-500`) for labels and secondary metadata, and soft grey fills (`bg-zinc-50`, `bg-zinc-100`, `bg-zinc-200`) for inputs, table headers, and status pills.
+* **Interactive Ladder & Depth**:
+  * [`OrderBookLadder.jsx`](frontend/src/components/OrderBookLadder.jsx): Displays live bid-ask spread, monochrome proportional volume depth bars, and click-to-fill price selection.
+  * [`DepthChart.jsx`](frontend/src/components/DepthChart.jsx): Cumulative SVG bid/ask depth curves scoped strictly to the active ticker.
+  * [`AuthGate.jsx`](frontend/src/auth/AuthGate.jsx): Session-isolated `sessionStorage` auth gate (`trader1001` / `trader1002` demo accounts or new trader signup).
 
 ---
 
-## k6 Load Testing Pipeline & Empirical Results
+## Wire Protocol Reference (`127.0.0.1:9000`)
 
-The pipeline was benchmarked using **Grafana k6 v0.54.0** running against the live C++ engine daemon (port 9000) and Node.js gateway (port 5000).
+All binary fields are **Little-Endian**, 1-byte packed (`static_assert(sizeof(Command) == 55)`):
 
-All artificial `sleep()` timers were eliminated, running the test suite under **continuous non-blocking event-loop stress** with reactive socket lifecycle closures to measure true maximum throughput and minimum latency.
+| Offset | Field | Type | Bytes | Description |
+| :--- | :--- | :--- | :--- | :--- |
+| `0..7` | `sequenceNumber` | `uint64` | 8 | Monotonically increasing command sequence |
+| `8` | `type` | `uint8` | 1 | `1`=PLACE_ORDER, `2`=CANCEL_ORDER, `3`=TICK, `4`=SNAPSHOT, `5`=GET_BALANCE |
+| `9..16` | `orderID` / `cancelOrderID` | `uint64` | 8 | Order ID (`0` = auto-generate via `(counter << 3) \| workerID`) |
+| `17..20` | `quantityRemaining` | `uint32` | 4 | Order quantity (`1` to `1000`) |
+| `21..24` | `price` | `uint32` | 4 | Limit price in whole dollars (`1` to `200`) |
+| `25` | `isBuy` | `uint8` | 1 | `1` = BUY, `0` = SELL |
+| `26..33` | `accountID` | `uint64` | 8 | Trader account ID (`accountID % 8` routes shard) |
+| `34..41` | `expiresAt` | `uint64` | 8 | Expiration timestamp in ms (`0` = `now + 600,000 ms`) |
+| `42` | `isMarket` | `uint8` | 1 | `1` = Market (IOC), `0` = Limit |
+| `43..46` | `tickerID` | `uint32` | 4 | Ticker ID (`1` to `5`) |
+| `47..54` | `now` | `uint64` | 8 | Epoch timestamp in milliseconds |
 
-### Sub-10ms Latency Optimizations
-To drive end-to-end pipeline latency strictly below **$10\,\text{ms}$** under continuous zero-sleep load, the following high-performance optimizations were engineered:
-1. **$O(1)$ Active Orders Pool**: Replaced linear full-scan iteration in depth aggregation and counterparty fill allocation with an `activeOrders` Map (`orderId -> Order`) containing only open/escrowed orders. This eliminated scanning thousands of historical orders on every new incoming order.
-2. **Throttled Order Book Depth Broadcasting**: Replaced synchronous `DEPTH_SNAPSHOT` broadcasting on every order with a 25ms timer aggregation, preventing packet buffer saturation and event-loop choking.
-3. **Asynchronous Non-Blocking Balance Refreshes**: Converted `pushLiveBalance` from blocking `await` calls on the TCP socket to background asynchronous dispatches, removing head-of-line blocking on the engine connection during order matching and client onboarding.
-4. **Pre-Cached Static Responses & Express Tuning**: Disabled `etag` hashing and `x-powered-by`, and pre-cached serialized JSON for `/api/config/collars` and `/health`, reducing service latency to 45 µs.
-5. **Fast-Path WebSocket Handshake**: Bypassed synchronous engine TCP roundtrips during trader onboarding by utilizing cached in-memory balances immediately.
-
-### Test Suite Structure
-1. **[`k6/pipeline_load_test.js`](k6/pipeline_load_test.js)**:
-   - **Scenario 1 (REST Pipeline)**: Ramps up to 16 VUs continuously hitting authentication, `/health`, and dynamic collar endpoints with zero sleep.
-   - **Scenario 2 (WebSocket Pipeline)**: Ramps up to 12 VUs executing full lifecycle order submission: registers trader, places valid limit orders, places predatory collar-violating orders, receives executions and collar errors, and reactively closes the socket immediately upon confirmation.
-2. **[`k6/ws_high_concurrency.js`](k6/ws_high_concurrency.js)**:
-   - Sustains 30 concurrent VUs blasting order pairs across all 8 C++ worker thread partitions round-robin, measuring pure matching and fill broadcast throughput.
-3. **Automated Pipeline Runner**:
-   - [`scripts/run_k6_pipeline.sh`](scripts/run_k6_pipeline.sh): Orchestrates complete pipeline lifecycle (resets WAL, boots C++ engine, launches gateway, runs k6 suite, verifies results, and performs clean teardown).
-   - [`scripts/run_k6_concurrency.sh`](scripts/run_k6_concurrency.sh): Orchestrates the high-concurrency WebSocket stress test.
-
----
-
-### Empirical k6 Benchmark Results (Zero Sleep, Sub-10ms Latency)
-
-#### 1. Full-Pipeline Load Test (`pipeline_load_test.js`):
-```
-         /\      Grafana   /‾‾/  
-    /\  /  \     |\  __   /  /   
-   /  \/    \    | |/ /  /   ‾‾\ 
-  /          \   |   (  |  (‾)  |
- / __________ \  |_|\_\  \_____/ 
-
-     execution: local
-        script: k6/pipeline_load_test.js
-     scenarios: (100.00%) 2 scenarios, 28 max VUs, 46s max duration:
-              * rest_collars_and_health: Up to 16 looping VUs for 16s
-              * websocket_matching_pipeline: Up to 12 looping VUs for 16s
-
-     ✓ health status 200
-     ✓ engine online
-     ✓ collars status 200
-     ✓ all 5 tickers configured
-     ✓ TICK-1 collar cap $200
-     ✓ TICK-2 collar cap $100
-     ✓ TICK-3 collar cap $80
-     ✓ TICK-4 collar cap $160
-     ✓ TICK-5 collar cap $60
-     ✓ ws connected successfully
-
-   ✓ checks.........................: 100.00% (163,678 out of 163,678)
-   ✓ http_req_duration..............: avg=4.56ms  min=45.81µs  med=4.38ms  p(90)=6.88ms  p(95)=8.06ms
-   ✓ http_req_failed................: 0.00%   (0 failed out of 36,262 requests)
-   ✓ order_placement_latency_ms.....: avg=7.74ms  min=0.00ms   med=8.00ms  p(90)=12.0ms  p(95)=13.0ms
-   ✓ successful_pipeline_actions....: 100.00% (45,524 out of 45,524)
-     http_reqs......................: 36,262   (2,456.13 reqs/sec)
-     iterations.....................: 18,638   (1,262.40 iters/sec)
-     trades_executed_total..........: 4,104    (277.98 trades/sec executed live)
-     collar_rejections_total........: 508      (100% of predatory orders caught)
-     ws_msgs_received...............: 23,637   (1,601.00 msgs/sec)
-     ws_connecting..................: avg=13.56ms min=1.40ms  med=12.99ms  p(95)=21.22ms
-     data_received..................: 31 MB    (2.1 MB/s)
-     data_sent......................: 3.7 MB   (251 kB/s)
-```
-
-#### 2. Ultra-High Concurrency WebSocket Stress Test (`ws_high_concurrency.js`):
-```
-     execution: local
-        script: k6/ws_high_concurrency.js
-     scenarios: 30 concurrent looping VUs sustained for 10s
-
-     ✓ ws connected
-
-   ✓ checks......................: 100.00% (1,477 out of 1,477)
-     total_orders_placed.........: 2,954
-     total_fills_received........: 42,921   (4,960.76 fills/sec)
-     order_matching_latency_ms...: avg=2.0 ms
-     ws_msgs_received............: 101,055  (11,679.83 msgs/sec)
-     ws_connecting...............: avg=4.33ms min=504.66µs med=2.13ms
-     data_received...............: 28 MB    (3.2 MB/s)
-     failures / disconnects......: 0
-```
-     ws_session_duration.........: avg=214.77ms
-     failures / disconnects......: 0
-```
-
-### Micro-Benchmark Summary (Internal Engine & Gateway Layers)
-* **55-Byte Binary Frame Packing**: $869,660\text{ ops/sec}$ ($1,149.9\,\text{ns/op}$)
-* **TCP Socket Queue Handoff Latency**: Average $4.8\,\mu\text{s}$ | p50 $2.0\,\mu\text{s}$ | p99 $30.6\,\mu\text{s}$
-* **Gateway Multi-User Dispatch**: $99,930\text{ orders/sec}$ (Average $246.7\,\mu\text{s}$ | p50 $159.8\,\mu\text{s}$)
-* **Core C++ Matching Loop**: $671,770\text{ orders/sec}$ (p50 $90\,\text{nanoseconds}$)
+Engine ASCII TCP responses:
+* **Fill**: `F <tradeID> <price> <quantityFulfilled>\n`
+* **Cancel / Sentinel**: `X ok\n` or `X none\n`
+* **Balance**: `B <accountID> <availableCash> <heldCash> <availableTickets> <heldTickets>\n`
+* **Snapshot**: `D <lastPrice> <bidsCount> <asksCount>\n`
+* **Error**: `E <errorMessage>\n`
 
 ---
 
-## Architecture & System Separation
+## Libraries, Tooling & AI Accelerators
 
-To achieve predictable microsecond execution latency while maintaining web compatibility, responsibilities are strictly decoupled across layers:
+| Layer | Technology | Role |
+| :--- | :--- | :--- |
+| **Matching Engine** | **C++17 / `g++` (`-O2 -pthread`)**, **Linux `epoll` & `eventfd`**, **TCP (`TCP_NODELAY`)** | Core matching loop, sharded escrow workers, async WAL writer, 100ms depth thread |
+| **Gateway** | **Node.js (v18+)**, **Express.js**, **`ws`**, **`jsonwebtoken`**, **`bcryptjs`**, **Mongoose / MongoDB** | Auth REST endpoints, WebSocket hub, rate limiting, price collars, 55B TCP serialization |
+| **Frontend** | **React 18**, **Vite 5**, **Tailwind CSS 3** | Responsive UI, custom `useWebSocket` hook, SVG market depth |
+| **Load Testing** | **Grafana `k6` (v0.54.0)** | End-to-end zero-sleep REST & WebSocket stress testing |
+| **Dev Environment** | **Dev Containers (`.devcontainer/devcontainer.json`)** | Pre-configured Linux container forwarding ports `3000`, `5000`, `9000`, `27017` |
 
-### 1. Node.js Layer (Gateway & Account State)
-- **Authentication & Authorization**: Validates user credentials using salted bcrypt hashes and issues signed JWT bearer tokens. Includes transparent in-memory fallback if MongoDB is not running locally.
-- **Rate Limiting**: Protects against denial-of-service and bot flooding using per-account Token Bucket rate limiting.
-- **Anti-Scalping Collar Verification**: Rejects orders that violate dynamic price collars before serialization.
-- **High-Throughput FIFO TCP Queue**: Implements an asynchronous queue over the single persistent TCP connection to port 9000, pipelining concurrent order requests without socket destruction or rejection under burst load.
-- **Client Protocol Translation**: Ingests JSON REST / WebSocket payloads from the frontend, validates schema bounds, and serializes orders into packed binary 55-byte TCP commands sent to the C++ engine.
-- **WebSocket Streaming**: Consumes fills, order cancellations, and depth ladder snapshots from the C++ engine and broadcasts real-time market updates to connected clients.
-
-### 2. C++ Matching Engine Layer (Execution & In-Memory Escrow)
-- **8 Dedicated Sharded Workers**: Inbound TCP commands are sharded across 8 worker threads by account (`accountID % 8`), eliminating cross-thread race conditions on account balances.
-- **Deterministic OrderID Generation**: Each worker stamps unique 64-bit order IDs using `(orderCounter++ << 3) | (workerID & 0x7)`, ensuring globally unique IDs and $O(1)$ originating worker routing.
-- **In-Memory Escrow**: Validates and locks cash (for buy orders) or ticket inventory (for sell orders) before any order reaches the order book.
-- **Asynchronous Worker-to-Engine Handoff**: Workers allocate `EngineJob` pointers on the heap and enqueue them to the central matching queue without blocking their epoll loops. Completed jobs are routed back to the originating worker's dedicated `ResponseQueue` via Linux `eventfd`.
-- **5 Ticket Types (Multi-Ticker Books)**: Hardcoded ticket types (`TICKER_1` to `TICKER_5`) run inside completely isolated order books. Orders for different tickets never interleave or pollute each other.
-- **Write-Ahead Logging (WAL)**: All order operations are appended to `engine.wal` via a dedicated background I/O writer thread, ensuring crash recovery.
-- **Vector-based Expiry Queue**: Open orders expire after 10 minutes (uniform FIFO expiration), managed via a linear vector queue with zero heap rebalancing overhead.
+**AI Accelerators Disclosure**: Google Gemini and Anthropic Claude were used to assist with multi-threaded `epoll`/`pthread` concurrency debugging, recursive mutex deadlock resolution during WAL recovery, 55-byte binary buffer serialization, responsive React UI components, and generating the `k6` load testing suite ([`k6/pipeline_load_test.js`](k6/pipeline_load_test.js), [`k6/ws_high_concurrency.js`](k6/ws_high_concurrency.js)).
 
 ---
 
-## Architectural Decisions, Tradeoffs & Alternatives
+## Verification & Observed Benchmarks
 
-| Component | Design Choice | Tradeoffs & Rationale | Alternative Rejected |
-| :--- | :--- | :--- | :--- |
-| **Worker Concurrency** | 8 Sharded Worker Threads (`accountID % 8`) | **Rationale**: Lock contention is eliminated for account balances since one worker exclusively owns an account partition.<br>**Tradeoff**: Account routing requires consistent hashing. | Single shared lock across all accounts (high contention) or 1 thread per connection (OS thread explosion). |
-| **Inter-Thread Communication** | Mutex-Protected Queues + Linux `eventfd` | **Rationale**: Guaranteed memory ordering without subtle data race bugs. `eventfd` integrates natively into `epoll_wait` loops.<br>**Tradeoff**: Kernel syscall overhead on wakeups. | Lock-free queues (complex, difficult to audit, and non-trivial to multiplex with network sockets). |
-| **Worker-to-Engine Handoff** | Asynchronous Heap Handoff + `ResponseQueue` | **Rationale**: Worker threads do not stall waiting for matching engine execution; they immediately resume epoll loops to accept new client traffic.<br>**Tradeoff**: Requires heap allocation (`new EngineJob`) and lifecycle cleanup (`delete resJob`). | Stack-allocated job with synchronous `readEvent` wait (blocks worker thread during engine execution). |
-| **Order Expiration** | Vector FIFO Queue with Lazy Cancellation | **Rationale**: Since all orders share a uniform 10-minute expiration duration, orders naturally arrive in chronological expiration order. Checking the front is $O(1)$.<br>**Tradeoff**: Mid-queue cancellations remain until popped. | `std::priority_queue` / Min-heap ($O(\log N)$ insertion and deletion overhead on every order). |
-| **Multi-Ticker Structure** | Isolated `OrderBook` instances per Ticker | **Rationale**: Clean state isolation for each ticket tier. Zero risk of cross-ticker matching.<br>**Tradeoff**: Engine maintains separate price levels per ticker. | Single combined book with ticker tags (complex matching checks, high cache misses). |
-| **Wire Protocol** | 55-Byte Packed Struct over TCP (Port 9000) | **Rationale**: Ultra-fast zero-copy binary serialization; matches exact C-struct layout.<br>**Tradeoff**: Byte layout must remain synchronized with Node.js client. | JSON or Protobuf (heavy parsing and allocation overhead in high-frequency path). |
+Measured on **AMD Ryzen 7 7435HS (16 vCPUs, 8C/16T), Linux 6.6.87 WSL 2 (`x86_64`), GCC 13.3.0 (`-O2 -pthread`), Node.js v22.23.4, Grafana k6 v0.54.0**:
 
----
+### 1. C++ Engine Unit Tests (`make -C cpp-engine test`)
+* `testBasicLimitMatchingAndEscrow` — **PASSED**
+* `testPriceImprovementRefund` — **PASSED**
+* `testPriceCollarAndBounds` — **PASSED**
+* `testWALPersistenceAndRecovery` — **PASSED**
+* `testAsyncWorkerToEngineHandoff` — **PASSED**
+* `testMultiTickerIsolation` — **PASSED**
 
-## Integration Guide for Node.js Implementation
+### 2. Core C++ Engine Benchmark (`make -C cpp-engine bench` — 100,000 orders)
+* **Direct Matching Throughput**: **674,889.68 orders/sec** (0.15 s total)
+* **Direct Latency**: Avg **1.42 µs** | p50 **0.06 µs** | p90 **1.95 µs** | p99 **26.80 µs**
+* **Async 8-Worker Pipeline Throughput**: **36,347.75 orders/sec** (2.75 s total)
 
-The C++ engine listens as an `AF_INET` TCP server on `127.0.0.1:9000`.
+### 3. Node.js Gateway Micro-Benchmarks & Collar Tests (`npm test --prefix backend`)
+* **55-Byte Binary Frame Packing (250k ops)**: **1,025,125 frames/sec** (975.5 ns/frame)
+* **In-Process Socket Queue Handoff (20k roundtrips)**: Avg **4.0 µs** | p50 **1.6 µs** | p95 **10.9 µs** | p99 **24.3 µs**
+* **Gateway Multi-User Dispatch (50k orders, 25 users w/ JWT)**: **144,681 orders/sec** | Avg **170.5 µs** | p50 **126.1 µs** | p95 **426.4 µs** | p99 **871.0 µs**
+* **Anti-Scalping Price Collar Suite**: All 9 tier & dynamic adjustment checks **PASSED**
 
-### 1. Binary Packet Layout (55 Bytes)
-
-All numeric fields are **Little-Endian**. Struct packing is 1-byte aligned (`#pragma pack(push, 1)`):
-
-```
-Offset   Field                 Type     Bytes   Description
----------------------------------------------------------------------------------------
-0        sequenceNumber        uint64   8       Monotonically increasing sequence number
-8        type                  uint8    1       1=PLACE_ORDER, 2=CANCEL_ORDER, 4=SNAPSHOT, 5=GET_BALANCE
-9        orderID               uint64   8       Order ID (0 = auto-generate by worker)
-17       quantityRemaining     uint32   4       Quantity to trade (1 to 1000)
-21       price                 uint32   4       Limit price in dollars (Max: $200)
-25       isBuy                 uint8    1       1 = BUY, 0 = SELL
-26       accountID             uint64   8       Client account ID
-34       expiresAt             uint64   8       Expiration timestamp (ms) (0 = now + 10 min)
-42       isMarket              uint8    1       1 = Market order (IOC), 0 = Limit order
-43       tickerID              uint32   4       Ticker ID (1 to 5)
-47       now                   uint64   8       Current timestamp in milliseconds
----------------------------------------------------------------------------------------
-Total Size: 55 Bytes
-```
-
-#### Node.js Buffer Packing Example:
-```javascript
-export function packPlace({ seq, now, orderId = 0, quantity, price, isBuy, accountId, tickerId = 1 }) {
-  const b = Buffer.alloc(55);
-  b.writeBigUInt64LE(BigInt(seq), 0);
-  b.writeUInt8(1, 8);                                   // PLACE_ORDER
-  b.writeBigUInt64LE(BigInt(orderId), 9);
-  b.writeUInt32LE(quantity, 17);
-  b.writeUInt32LE(price, 21);
-  b.writeUInt8(isBuy ? 1 : 0, 25);
-  b.writeBigUInt64LE(BigInt(accountId), 26);
-  b.writeBigUInt64LE(0n, 34);                           // 0 = Engine sets 10-min expiry
-  b.writeUInt8(0, 42);                                  // 0 = Limit order
-  b.writeUInt32LE(tickerId, 43);                        // Ticker ID (1 to 5)
-  b.writeBigUInt64LE(BigInt(now), 47);
-  return b;
-}
-
-export function packCancel({ seq, now, orderId }) {
-  const b = Buffer.alloc(55);
-  b.writeBigUInt64LE(BigInt(seq), 0);
-  b.writeUInt8(2, 8);                                   // CANCEL_ORDER
-  b.writeBigUInt64LE(BigInt(orderId), 9);               // cancelOrderID
-  b.writeBigUInt64LE(BigInt(now), 47);
-  return b;
-}
-```
-
-### 2. Engine Response Line Protocol (ASCII over TCP)
-
-The engine streams line-delimited ASCII responses back over the same TCP connection:
-
-- **Fill Confirmation**:
-  ```
-  F <tradeID> <price> <quantityFulfilled> [tickerID]\n
-  ```
-  *Example*: `F 1045 100 5 1\n` (Trade #1045 filled 5 units @ $100 for Ticker 1)
-
-- **Cancellation Confirmation**:
-  ```
-  X ok\n    -> Order successfully located and cancelled, escrow released
-  X none\n  -> Order not found or already filled/cancelled
-  ```
-
-- **Balance Query Response**:
-  ```
-  B <accountID> <availableCash> <heldCash> <availableTickets> <heldTickets>\n
-  ```
-  *Example*: `B 1001 95000 5000 505 0\n`
-
-- **Depth Snapshot**:
-  ```
-  D <lastPrice> <bidsCount> <asksCount>\n
-  ```
-  *Example*: `D 100 4 2\n`
-
-- **Validation / Escrow Rejection**:
-  ```
-  E <errorMessage>\n
-  ```
-  *Example*: `E Price too high (max is 200)\n` or `E Not enough cash for escrow\n`
-
----
-
-## Frontend Custom Palette & Layout
-
-The frontend UI strictly implements the bespoke luxury palette requested:
-* **Background (`#a5a79b`)**: Deep muted sage stone applied to `body` and page containers.
-* **Primary / Normal Surfaces (`#590907`)**: Deep rich burgundy for cards, headers, order ladder, SVG depth chart, and table rows.
-* **Accent / Least Quantity (`#ebd2b5`)**: Subtle champagne cream highlights on active ticker pill, badge trims, collar caps, and primary action CTAs.
-* **Layout Integrity**: Complete visual preservation of the responsive 3-column trading grid, live ladder, and ledger.
+### 4. Grafana k6 End-to-End Pipeline & Concurrency Tests
+* **Full-Pipeline Load Test ([`k6/pipeline_load_test.js`](k6/pipeline_load_test.js) — 28 max VUs, 16s, zero sleep)**:
+  * **HTTP Throughput**: **2,129.08 req/s** (31,936 requests, 0% failures)
+  * **HTTP Latency**: Avg **5.19 ms** | p50 **4.96 ms** | p95 **9.06 ms** *(passes `<10ms` threshold)*
+  * **Order Placement Latency**: Avg **8.72 ms** | p50 **9 ms** | p95 **15 ms**
+  * **Checks**: **100.00%** (`144,209 / 144,209`), **3,853** live trades executed, **506** collar violations caught
+* **WebSocket High-Concurrency Stress ([`k6/ws_high_concurrency.js`](k6/ws_high_concurrency.js) — 30 VUs, 10s)**:
+  * **WS Messages Received**: **9,536.18 msgs/sec** (`97,275` total)
+  * **Trade Fills Received**: **4,037.40 fills/sec** (`41,184` total across `2,932` orders)
+  * **Order Matching Latency**: Avg **2 ms** | p95 **2 ms**
+  * **Checks**: **100.00%** (`1,466 / 1,466`)
 
 ---
 
 ## Build & Run Instructions
 
 ### Prerequisites
-- **OS**: Linux or WSL 2 (Windows Subsystem for Linux)
-- **Compiler**: `g++` (C++17 or higher) with `pthread`
-- **Node.js**: v18+ and `npm`
-- **k6**: v0.54.0+ (downloadable standalone binary or via apt)
+- **OS**: Linux, WSL 2 (Windows), or Dev Container (`.devcontainer/devcontainer.json`)
+- **Compiler**: `g++` (C++17+) with `pthread`
+- **Runtime**: Node.js v18+ and `npm`
+- **Optional**: MongoDB (`mongodb://127.0.0.1:27017/darkhold` — automatic in-memory fallback if absent), Grafana `k6`
 
-### 1. Build and Run C++ Engine
+### 1. Build & Run C++ Matching Engine
 ```bash
 cd cpp-engine
-
-# Run complete engine test suite
-make test
-
-# Run latency and throughput micro-benchmarks
-make bench
-
-# Build production engine binary
-make
-
-# Launch engine daemon on port 9000
-./engine
+make test      # Run C++ unit tests
+make bench     # Run core & async pipeline benchmarks
+make           # Build ./engine binary
+./engine       # Start TCP server on 127.0.0.1:9000
 ```
 
 ### 2. Run Node.js Gateway
 ```bash
 cd backend
 npm install
-npm run seed     # Seeds demo accounts #1001 and #1002, and ticker events
-npm test         # Executes latency, throughput, and price collar test suites
-npm start        # Starts HTTP / WebSocket server on port 5000
+npm run seed   # Optional: seeds demo accounts #1001/#1002 & 5 ticker events in MongoDB
+npm test       # Run gateway micro-benchmarks & anti-scalping collar tests
+npm start      # Start HTTP/WebSocket gateway on port 5000
 ```
 
 ### 3. Run React Frontend
 ```bash
 cd frontend
 npm install
-npm run build    # Compiles production bundle with Vite
-npm run dev      # Opens trading UI at http://localhost:3000
+npm run build  # Build production bundle
+npm run dev    # Start Vite dev server at http://localhost:3000
 ```
 
-### 4. Run Automated End-to-End k6 Load Test
+### 4. Run Automated k6 Stress Suites
 ```bash
-# Automatically boots engine, launches gateway, executes k6, and shuts down
-./scripts/run_k6_pipeline.sh
-
-# Run WebSocket high-concurrency stress test
-./scripts/run_k6_concurrency.sh
+./scripts/run_k6_pipeline.sh     # Full HTTP + WebSocket pipeline load test
+./scripts/run_k6_concurrency.sh  # 30-VU WebSocket concurrency test
 ```

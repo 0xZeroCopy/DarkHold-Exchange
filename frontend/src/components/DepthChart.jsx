@@ -8,12 +8,12 @@ const cumulative = (levels) => {
 };
 
 export default function DepthChart({ depthData }) {
-  const bids = cumulative(depthData.bids || []); // best (highest) price first
-  const asks = cumulative(depthData.asks || []); // best (lowest) price first
+  const bids = cumulative(depthData?.bids || []); // best (highest) price first
+  const asks = cumulative(depthData?.asks || []); // best (lowest) price first
   const all = [...bids, ...asks];
 
   let body = (
-    <div className="h-32 flex items-center justify-center border border-dashed border-[#ebd2b5]/30 rounded text-[#ebd2b5]/60 text-xs font-mono">
+    <div className="h-32 flex items-center justify-center border border-dashed border-zinc-200 rounded-lg text-zinc-400 text-xs font-mono">
       No resting orders yet
     </div>
   );
@@ -36,18 +36,18 @@ export default function DepthChart({ depthData }) {
 
     body = (
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-32" role="img" aria-label="Cumulative market depth">
-        {bids.length > 0 && <path d={area(bids, PAD)} fill="rgba(16,185,129,0.3)" stroke="#10b981" strokeWidth="1.5" />}
-        {asks.length > 0 && <path d={area(asks, W - PAD)} fill="rgba(244,63,94,0.3)" stroke="#f43f5e" strokeWidth="1.5" />}
-        <line x1={PAD} x2={W - PAD} y1={BASE} y2={BASE} stroke="#ebd2b5" strokeOpacity="0.3" />
-        <text x={PAD} y={H - 2} fontSize="10" fill="#ebd2b5">${lo}</text>
-        <text x={W - PAD} y={H - 2} fontSize="10" fill="#ebd2b5" textAnchor="end">${hi}</text>
+        {bids.length > 0 && <path d={area(bids, PAD)} fill="rgba(24, 24, 27, 0.12)" stroke="#18181b" strokeWidth="1.5" />}
+        {asks.length > 0 && <path d={area(asks, W - PAD)} fill="rgba(113, 113, 122, 0.08)" stroke="#71717a" strokeWidth="1.5" />}
+        <line x1={PAD} x2={W - PAD} y1={BASE} y2={BASE} stroke="#e4e4e7" strokeOpacity="1" />
+        <text x={PAD} y={H - 2} fontSize="10" fill="#71717a">${lo}</text>
+        <text x={W - PAD} y={H - 2} fontSize="10" fill="#71717a" textAnchor="end">${hi}</text>
       </svg>
     );
   }
 
   return (
-    <div className="bg-[#590907] text-white p-4 rounded-xl border border-[#590907] shadow-md">
-      <h2 className="text-sm font-semibold tracking-wider uppercase text-[#ebd2b5] mb-3">Cumulative Market Depth</h2>
+    <div className="bg-white text-zinc-900 p-5 rounded-xl border border-zinc-200 shadow-sm">
+      <h2 className="text-xs font-bold tracking-wider uppercase text-zinc-500 mb-3">Cumulative Market Depth</h2>
       {body}
     </div>
   );

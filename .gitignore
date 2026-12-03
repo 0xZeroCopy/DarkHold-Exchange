@@ -57,10 +57,17 @@ yarn-error.log*
 pnpm-debug.log*
 
 # =========================
-# C++ Engine Runtime Data
+# C++ Engine Runtime & Compiled Binaries
 # =========================
 *.wal
 engine.wal
+/engine
+/run_tests
+/run_bench
+cpp-engine/engine
+cpp-engine/run_tests
+cpp-engine/run_bench
+*.elf
 
 # =========================
 # IDEs & OS Files

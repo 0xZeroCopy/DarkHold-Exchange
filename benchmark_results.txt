@@ -1,0 +1,308 @@
+╔══════════════════════════════════════════════════════════════════════════════╗
+║            DarkHold Exchange — Full Benchmark & Stress Test Report          ║
+╚══════════════════════════════════════════════════════════════════════════════╝
+
+Generated: 2026-10-31 14:24:37 IST
+Host:      sandbox (Linux 6.6.87.2-microsoft-standard-WSL2, 16 CPUs)
+Node.js:   v22.23.4
+k6:        k6 v0.54.0 (commit/baba871c8a, go1.23.1, linux/amd64)
+C++ Engine: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2, BuildID[sha1]=d788e96a3306d786afde2446b6661e3c95f6d522, for GNU/Linux 3.2.0, not stripped
+
+══════════════════════════════════════════════════════════════════════════════
+ PHASE 1: C++ Matching Engine Unit Tests
+══════════════════════════════════════════════════════════════════════════════
+make: Entering directory '/home/suyas/DarkHold-Exchange/cpp-engine'
+./run_tests
+Running tests...
+--- Running testBasicLimitMatchingAndEscrow ---
+testBasicLimitMatchingAndEscrow passed
+--- Running testPriceImprovementRefund ---
+testPriceImprovementRefund passed
+--- Running testPriceCollarAndBounds ---
+testPriceCollarAndBounds passed
+--- Running testWALPersistenceAndRecovery ---
+Reloaded 3 commands from WAL file
+testWALPersistenceAndRecovery passed
+--- Running testAsyncWorkerToEngineHandoff ---
+testAsyncWorkerToEngineHandoff passed
+--- Running testMultiTickerIsolation ---
+testMultiTickerIsolation passed
+All tests passed successfully!
+make: Leaving directory '/home/suyas/DarkHold-Exchange/cpp-engine'
+
+══════════════════════════════════════════════════════════════════════════════
+ PHASE 2: Node.js Gateway Micro-Benchmarks & Price Collar Tests
+══════════════════════════════════════════════════════════════════════════════
+
+> darkhold-backend@1.0.0 test
+> node tests/latency_throughput.js && node tests/price_collar.test.js
+
+===============================================================
+   DarkHold Exchange: Latency & Throughput Benchmark Suite
+   (Node Gateway <-> C++ Worker Thread Queue Architecture)
+===============================================================
+
+[Benchmark 1] Testing 55-Byte Command Serialization (250,000 iterations)...
+  Duration:    0.272 s
+  Throughput:  920,605 serializations/sec
+  Avg Latency: 1086.2 ns per frame
+
+[Benchmark 2] Testing TCP Socket Queue Handoff Latency (20,000 roundtrips)...
+  Min Latency:  0.0013 ms  (1.3 µs)
+  Avg Latency:  0.0037 ms  (3.7 µs)
+  p50 Latency:  0.0016 ms  (1.6 µs)
+  p95 Latency:  0.0102 ms  (10.2 µs)
+  p99 Latency:  0.0247 ms  (24.7 µs)
+  Max Latency:  1.5002 ms
+
+[Benchmark 3] Testing Gateway Multi-User Concurrency & Order Dispatch (50,000 orders across 25 users)...
+  Orders Processed: 50,000
+  Total Time:       0.403 s
+  Throughput:       123,965 orders/sec
+  Avg Latency:      0.1995 ms  (199.5 µs)
+  p50 Latency:      0.1345 ms  (134.5 µs)
+  p95 Latency:      0.4823 ms  (482.3 µs)
+  p99 Latency:      0.9952 ms  (995.2 µs)
+
+===============================================================
+   Benchmark Summary
+===============================================================
+- 55-Byte Frame Packing:  920,605 ops/sec (1086.2 ns/op)
+- TCP Socket Queue Handoff: Avg 3.7 µs | p50 1.6 µs | p99 24.7 µs
+- End-to-End Dispatch:    123,965 orders/sec (Avg 199.5 µs | p50 134.5 µs)
+===============================================================
+
+===============================================================
+   Running Anti-Scalping Dynamic Price Collars Test Suite      
+===============================================================
+  ✓ TICK-1 (VIP Pass): Face value $100 -> Dynamic Collar Cap $200
+  ✓ TICK-2 (General Admission): Face value $50 -> Dynamic Collar Cap $100
+  ✓ TICK-3 (Early Bird): Face value $40 -> Dynamic Collar Cap $80
+  ✓ TICK-4 (Backstage Access): Face value $80 -> Dynamic Collar Cap $160
+  ✓ TICK-5 (Balcony Tier): Face value $30 -> Dynamic Collar Cap $60
+  ✓ TICK-1: $200 allowed, $201 rejected (anti-scalping collar cap $200)
+  ✓ TICK-2: $100 allowed, $101 rejected (anti-scalping collar cap $100)
+  ✓ TICK-5: $60 allowed, $61 rejected (anti-scalping collar cap $60)
+  ✓ Dynamic collar adjustment: multiplier 1.5x -> new cap $45 enforced
+===============================================================
+   All Anti-Scalping Price Collar Tests Passed Successfully!   
+===============================================================
+
+══════════════════════════════════════════════════════════════════════════════
+ PHASE 3: Frontend Build Verification
+══════════════════════════════════════════════════════════════════════════════
+
+> darkhold-frontend@1.0.0 build
+> vite build
+
+vite v5.4.21 building for production...
+transforming...
+✓ 36 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.40 kB │ gzip:  0.28 kB
+dist/assets/index-DUzU9rfr.css   19.87 kB │ gzip:  4.27 kB
+dist/assets/index-DWhKMMeA.js   165.02 kB │ gzip: 52.35 kB
+✓ built in 2.36s
+
+══════════════════════════════════════════════════════════════════════════════
+ PHASE 4: k6 Full-Pipeline Load Test (pipeline_load_test.js)
+══════════════════════════════════════════════════════════════════════════════
+
+         /\      Grafana   /‾‾/  
+    /\  /  \     |\  __   /  /   
+   /  \/    \    | |/ /  /   ‾‾\ 
+  /          \   |   (  |  (‾)  |
+ / __________ \  |_|\_\  \_____/ 
+
+     execution: local
+        script: /home/suyas/DarkHold-Exchange/k6/pipeline_load_test.js
+        output: -
+
+     scenarios: (100.00%) 2 scenarios, 28 max VUs, 46s max duration (incl. graceful stop):
+              * rest_collars_and_health: Up to 16 looping VUs for 16s over 3 stages (gracefulRampDown: 30s, exec: restPipelineTest, gracefulStop: 30s)
+              * websocket_matching_pipeline: Up to 12 looping VUs for 16s over 3 stages (gracefulRampDown: 30s, exec: websocketPipelineTest, gracefulStop: 30s)
+
+
+running (01.0s), 11/28 VUs, 425 complete and 0 interrupted iterations
+rest_collars_and_health       [   5% ] 06/16 VUs  00.7s/16.0s
+websocket_matching_pipeline   [   5% ] 05/12 VUs  00.7s/16.0s
+
+running (02.0s), 13/28 VUs, 1404 complete and 0 interrupted iterations
+rest_collars_and_health       [  11% ] 07/16 VUs  01.7s/16.0s
+websocket_matching_pipeline   [  11% ] 06/12 VUs  01.7s/16.0s
+
+running (03.0s), 16/28 VUs, 2433 complete and 0 interrupted iterations
+rest_collars_and_health       [  17% ] 09/16 VUs  02.7s/16.0s
+websocket_matching_pipeline   [  17% ] 07/12 VUs  02.7s/16.0s
+
+running (04.0s), 18/28 VUs, 3676 complete and 0 interrupted iterations
+rest_collars_and_health       [  23% ] 10/16 VUs  03.7s/16.0s
+websocket_matching_pipeline   [  23% ] 08/12 VUs  03.7s/16.0s
+
+running (05.0s), 19/28 VUs, 4909 complete and 0 interrupted iterations
+rest_collars_and_health       [  30% ] 11/16 VUs  04.7s/16.0s
+websocket_matching_pipeline   [  30% ] 08/12 VUs  04.7s/16.0s
+
+running (06.0s), 20/28 VUs, 6207 complete and 0 interrupted iterations
+rest_collars_and_health       [  36% ] 11/16 VUs  05.7s/16.0s
+websocket_matching_pipeline   [  36% ] 09/12 VUs  05.7s/16.0s
+
+running (07.0s), 21/28 VUs, 7422 complete and 0 interrupted iterations
+rest_collars_and_health       [  42% ] 12/16 VUs  06.7s/16.0s
+websocket_matching_pipeline   [  42% ] 09/12 VUs  06.7s/16.0s
+
+running (08.0s), 21/28 VUs, 8735 complete and 0 interrupted iterations
+rest_collars_and_health       [  48% ] 12/16 VUs  07.7s/16.0s
+websocket_matching_pipeline   [  48% ] 09/12 VUs  07.7s/16.0s
+
+running (09.0s), 23/28 VUs, 10006 complete and 0 interrupted iterations
+rest_collars_and_health       [  55% ] 13/16 VUs  08.7s/16.0s
+websocket_matching_pipeline   [  55% ] 10/12 VUs  08.7s/16.0s
+
+running (10.0s), 24/28 VUs, 11253 complete and 0 interrupted iterations
+rest_collars_and_health       [  61% ] 14/16 VUs  09.7s/16.0s
+websocket_matching_pipeline   [  61% ] 10/12 VUs  09.7s/16.0s
+
+running (11.0s), 25/28 VUs, 12497 complete and 0 interrupted iterations
+rest_collars_and_health       [  67% ] 14/16 VUs  10.7s/16.0s
+websocket_matching_pipeline   [  67% ] 11/12 VUs  10.7s/16.0s
+
+running (12.0s), 26/28 VUs, 13751 complete and 0 interrupted iterations
+rest_collars_and_health       [  73% ] 15/16 VUs  11.7s/16.0s
+websocket_matching_pipeline   [  73% ] 11/12 VUs  11.7s/16.0s
+
+running (13.0s), 26/28 VUs, 15065 complete and 0 interrupted iterations
+rest_collars_and_health       [  80% ] 15/16 VUs  12.7s/16.0s
+websocket_matching_pipeline   [  80% ] 11/12 VUs  12.7s/16.0s
+
+running (14.0s), 23/28 VUs, 16332 complete and 0 interrupted iterations
+rest_collars_and_health       [  86% ] 13/16 VUs  13.7s/16.0s
+websocket_matching_pipeline   [  86% ] 10/12 VUs  13.7s/16.0s
+
+running (15.0s), 13/28 VUs, 17627 complete and 0 interrupted iterations
+rest_collars_and_health       [  92% ] 07/16 VUs  14.7s/16.0s
+websocket_matching_pipeline   [  92% ] 06/12 VUs  14.7s/16.0s
+
+running (16.0s), 04/28 VUs, 18951 complete and 0 interrupted iterations
+rest_collars_and_health       [  98% ] 02/16 VUs  15.7s/16.0s
+websocket_matching_pipeline   [  98% ] 02/12 VUs  15.7s/16.0s
+
+     ✓ health status 200
+     ✓ engine online
+     ✓ collars status 200
+     ✓ all 5 tickers configured
+     ✓ TICK-1 collar cap $200
+     ✓ TICK-2 collar cap $100
+     ✓ TICK-3 collar cap $80
+     ✓ TICK-4 collar cap $160
+     ✓ TICK-5 collar cap $60
+     ✓ ws connected successfully
+
+   ✓ checks.........................: 100.00% 168782 out of 168782
+     collar_rejections_total........: 509     31.161096/s
+     data_received..................: 32 MB   1.9 MB/s
+     data_sent......................: 3.8 MB  233 kB/s
+     http_req_blocked...............: avg=4.39µs   min=1.65µs   med=3.3µs    max=1.75ms   p(90)=5.38µs   p(95)=6.17µs  
+     http_req_connecting............: avg=203ns    min=0s       med=0s       max=1.62ms   p(90)=0s       p(95)=0s      
+   ✓ http_req_duration..............: avg=4.42ms   min=262.6µs  med=4.33ms   max=134.45ms p(90)=6.53ms   p(95)=7.57ms  
+       { expected_response:true }...: avg=4.42ms   min=262.6µs  med=4.33ms   max=134.45ms p(90)=6.53ms   p(95)=7.57ms  
+     http_req_failed................: 0.00%   0 out of 37396
+     http_req_receiving.............: avg=72.75µs  min=17.47µs  med=68.57µs  max=1.74ms   p(90)=114.33µs p(95)=130.41µs
+     http_req_sending...............: avg=13.95µs  min=4.75µs   med=9.91µs   max=2.03ms   p(90)=16.58µs  p(95)=36.38µs 
+     http_req_tls_handshaking.......: avg=0s       min=0s       med=0s       max=0s       p(90)=0s       p(95)=0s      
+     http_req_waiting...............: avg=4.34ms   min=195.7µs  med=4.24ms   max=134.06ms p(90)=6.44ms   p(95)=7.47ms  
+     http_reqs......................: 37396   2289.391678/s
+     iteration_duration.............: avg=15.89ms  min=900.12µs med=9.24ms   max=319.37ms p(90)=13.7ms   p(95)=16.14ms 
+     iterations.....................: 19206   1175.795715/s
+   ✓ order_placement_latency_ms.....: avg=7.658153 min=0        med=8        max=17       p(90)=11       p(95)=12      
+   ✓ successful_pipeline_actions....: 100.00% 46540 out of 46540
+     trades_executed_total..........: 4130    252.839545/s
+     vus............................: 4       min=4                max=26
+     vus_max........................: 28      min=28               max=28
+     ws_connecting..................: avg=12.69ms  min=1.64ms   med=12.33ms  max=68.24ms  p(90)=17.38ms  p(95)=18.46ms 
+     ws_msgs_received...............: 23967   1467.265225/s
+     ws_msgs_sent...................: 2036    124.644386/s
+     ws_session_duration............: avg=263.19ms min=252.36ms med=262.87ms max=319.16ms p(90)=267.94ms p(95)=269.42ms
+     ws_sessions....................: 509     31.161096/s
+
+
+running (16.3s), 00/28 VUs, 19206 complete and 0 interrupted iterations
+rest_collars_and_health     ✓ [ 100% ] 00/16 VUs  16s
+websocket_matching_pipeline ✓ [ 100% ] 00/12 VUs  16s
+
+══════════════════════════════════════════════════════════════════════════════
+ PHASE 5: k6 WebSocket High-Concurrency Stress Test (ws_high_concurrency.js)
+══════════════════════════════════════════════════════════════════════════════
+
+         /\      Grafana   /‾‾/  
+    /\  /  \     |\  __   /  /   
+   /  \/    \    | |/ /  /   ‾‾\ 
+  /          \   |   (  |  (‾)  |
+ / __________ \  |_|\_\  \_____/ 
+
+     execution: local
+        script: /home/suyas/DarkHold-Exchange/k6/ws_high_concurrency.js
+        output: -
+
+     scenarios: (100.00%) 1 scenario, 30 max VUs, 40s max duration (incl. graceful stop):
+              * default: 30 looping VUs for 10s (gracefulStop: 30s)
+
+
+running (01.0s), 30/30 VUs, 120 complete and 0 interrupted iterations
+default   [  10% ] 30 VUs  01.0s/10s
+
+running (02.0s), 30/30 VUs, 270 complete and 0 interrupted iterations
+default   [  20% ] 30 VUs  02.0s/10s
+
+running (03.0s), 30/30 VUs, 418 complete and 0 interrupted iterations
+default   [  30% ] 30 VUs  03.0s/10s
+
+running (04.0s), 30/30 VUs, 560 complete and 0 interrupted iterations
+default   [  40% ] 30 VUs  04.0s/10s
+
+running (05.0s), 30/30 VUs, 708 complete and 0 interrupted iterations
+default   [  50% ] 30 VUs  05.0s/10s
+
+running (06.0s), 30/30 VUs, 855 complete and 0 interrupted iterations
+default   [  60% ] 30 VUs  06.0s/10s
+
+running (08.1s), 30/30 VUs, 1003 complete and 0 interrupted iterations
+default   [  70% ] 30 VUs  07.0s/10s
+
+running (09.1s), 30/30 VUs, 1151 complete and 0 interrupted iterations
+default   [  80% ] 30 VUs  08.0s/10s
+
+running (10.1s), 30/30 VUs, 1300 complete and 0 interrupted iterations
+default   [  90% ] 30 VUs  09.0s/10s
+
+running (11.1s), 30/30 VUs, 1448 complete and 0 interrupted iterations
+default   [ 100% ] 30 VUs  10.0s/10s
+
+     ✓ ws connected
+
+   ✓ checks......................: 100.00% 1479 out of 1479
+     data_received...............: 28 MB   2.5 MB/s
+     data_sent...................: 610 kB  54 kB/s
+     iteration_duration..........: avg=204.77ms min=200.9ms  med=202.8ms max=272.99ms p(90)=207.4ms p(95)=215.54ms
+     iterations..................: 1479    130.893137/s
+     order_matching_latency_ms...: avg=2        min=2        med=2       max=2        p(90)=2       p(95)=2       
+     total_fills_received........: 43215   3824.575331/s
+     total_orders_placed.........: 2958    261.786274/s
+     vus.........................: 30      min=30           max=30
+     vus_max.....................: 30      min=30           max=30
+     ws_connecting...............: avg=3.99ms   min=537.39µs med=1.97ms  max=72.33ms  p(90)=6.52ms  p(95)=14.9ms  
+     ws_msgs_received............: 102097  9035.697502/s
+     ws_msgs_sent................: 4437    392.679411/s
+     ws_session_duration.........: avg=204.67ms min=200.82ms med=202.7ms max=272.89ms p(90)=207.2ms p(95)=215.43ms
+     ws_sessions.................: 1479    130.893137/s
+
+
+running (11.3s), 00/30 VUs, 1479 complete and 0 interrupted iterations
+default ✓ [ 100% ] 30 VUs  10s
+
+══════════════════════════════════════════════════════════════════════════════
+ BENCHMARK COMPLETE
+══════════════════════════════════════════════════════════════════════════════
+All phases completed at: 2026-10-31 14:25:15 IST
+Results saved to: /home/suyas/DarkHold-Exchange/benchmark_results.txt

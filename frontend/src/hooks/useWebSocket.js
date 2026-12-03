@@ -7,9 +7,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  * - depthData / lastPrice are kept up to date from DEPTH_SNAPSHOT (and the depth in INIT_USER_DATA).
  */
 export function useWebSocket(url, { onOpen, onMessage } = {}) {
-  const [depthData, setDepthData] = useState({ bids: [], asks: [] });
+  const [depthByTicker, setDepthByTicker] = useState({});
   const [isConnected, setIsConnected] = useState(false);
-  const [lastPrice, setLastPrice] = useState(null);
 
   const wsRef = useRef(null);
   const onOpenRef = useRef(onOpen);
@@ -30,8 +29,16 @@ export function useWebSocket(url, { onOpen, onMessage } = {}) {
 
     const applyDepth = (d) => {
       if (!d) return;
-      setDepthData({ bids: d.bids || [], asks: d.asks || [] });
-      setLastPrice(d.lastPrice ?? null);
+      const tid = Number(d.tickerId || 1);
+      setDepthByTicker((prev) => ({
+        ...prev,
+        [tid]: {
+          tickerId: tid,
+          bids: d.bids || [],
+          asks: d.asks || [],
+          lastPrice: d.lastPrice ?? null,
+        },
+      }));
     };
 
     const connect = () => {
@@ -69,6 +76,8 @@ export function useWebSocket(url, { onOpen, onMessage } = {}) {
   }, [url, send]);
 
   const sendOrder = (orderPayload) => send({ action: 'SUBMIT_ORDER', ...orderPayload });
+  const depthData = depthByTicker[1] || { bids: [], asks: [] };
+  const lastPrice = depthData.lastPrice ?? null;
 
-  return { depthData, isConnected, lastPrice, send, sendOrder };
+  return { depthByTicker, depthData, isConnected, lastPrice, send, sendOrder };
 }

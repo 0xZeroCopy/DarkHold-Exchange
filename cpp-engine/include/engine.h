@@ -234,7 +234,7 @@ private:
     std::thread depthThread;
     bool depthRunning = false;
     DepthSnapshot currentDepth[NUM_TICKERS + 1];
-    std::mutex engineMutex;
+    std::recursive_mutex engineMutex;
 
 public:
     matchingEngine(const std::string& walPath);

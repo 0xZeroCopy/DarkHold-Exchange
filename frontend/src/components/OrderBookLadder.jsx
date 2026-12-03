@@ -1,39 +1,80 @@
 import React, { useMemo } from 'react';
 
-export default function OrderBookLadder({ depthData }) {
-  // Memoize top-10 levels to optimize rendering performance[cite: 1]
-  const topBids = useMemo(() => (depthData.bids || []).slice(0, 10), [depthData.bids]);
-  const topAsks = useMemo(() => (depthData.asks || []).slice(0, 10), [depthData.asks]);
+export default function OrderBookLadder({ depthData, onSelectPrice }) {
+  // Memoize top-10 levels to optimize rendering performance
+  const topBids = useMemo(() => (depthData?.bids || []).slice(0, 10), [depthData?.bids]);
+  const topAsks = useMemo(() => (depthData?.asks || []).slice(0, 10), [depthData?.asks]);
+
+  const maxQty = useMemo(() => {
+    const all = [...topBids, ...topAsks];
+    return all.length ? Math.max(...all.map((l) => Number(l.quantity) || 1)) : 1;
+  }, [topBids, topAsks]);
+
+  const spread =
+    topAsks.length > 0 && topBids.length > 0
+      ? topAsks[0].price - topBids[0].price
+      : null;
 
   return (
-    <div className="bg-[#590907] text-white p-4 rounded-xl border border-[#590907] shadow-md font-mono">
-      <h2 className="text-sm font-semibold tracking-wider uppercase text-[#ebd2b5] mb-3">Live Order Book Ladder</h2>
+    <div className="bg-white text-zinc-900 p-5 rounded-xl border border-zinc-200 shadow-sm font-mono">
+      <div className="flex justify-between items-center mb-3">
+        <h2 className="text-xs font-bold tracking-wider uppercase text-zinc-500">Live Order Book Ladder</h2>
+        {spread !== null && (
+          <span className="text-[11px] font-semibold text-zinc-600 bg-zinc-100 px-2 py-0.5 rounded border border-zinc-200">
+            Spread: ${spread}
+          </span>
+        )}
+      </div>
       <div className="grid grid-cols-2 gap-4">
         {/* Asks Section (Sellers) */}
         <div>
-          <span className="text-xs text-rose-300 font-semibold uppercase">Asks (Sell Orders)</span>
+          <span className="text-xs text-zinc-500 font-semibold uppercase tracking-wide">Asks (Sell Orders)</span>
           <div className="mt-2 space-y-1">
-            {topAsks.length === 0 && <div className="text-xs text-[#ebd2b5]/50 px-2 py-1">No asks</div>}
-            {topAsks.map((ask, idx) => (
-              <div key={idx} className="flex justify-between items-center text-sm bg-rose-950/40 px-2 py-1 rounded border-l-2 border-rose-500">
-                <span className="text-rose-300 font-bold">${ask.price}</span>
-                <span className="text-white/90">{ask.quantity} tix</span>
-              </div>
-            ))}
+            {topAsks.length === 0 && <div className="text-xs text-zinc-400 px-2 py-2 italic">No asks</div>}
+            {topAsks.map((ask, idx) => {
+              const pct = Math.min(100, Math.round(((Number(ask.quantity) || 0) / maxQty) * 100));
+              return (
+                <button
+                  type="button"
+                  key={`${ask.price}-${idx}`}
+                  onClick={() => onSelectPrice?.(ask.price)}
+                  className="w-full relative overflow-hidden flex justify-between items-center text-xs bg-zinc-50 hover:bg-zinc-100 px-2.5 py-1.5 rounded border-l-2 border-zinc-400 transition-colors text-left"
+                >
+                  <span
+                    className="absolute inset-y-0 left-0 bg-zinc-200/70 pointer-events-none"
+                    style={{ width: `${pct}%` }}
+                  />
+                  <span className="relative text-zinc-900 font-bold">${ask.price}</span>
+                  <span className="relative text-zinc-500">{ask.quantity} tix</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
         {/* Bids Section (Buyers) */}
         <div>
-          <span className="text-xs text-emerald-300 font-semibold uppercase">Bids (Buy Orders)</span>
+          <span className="text-xs text-zinc-500 font-semibold uppercase tracking-wide">Bids (Buy Orders)</span>
           <div className="mt-2 space-y-1">
-            {topBids.length === 0 && <div className="text-xs text-[#ebd2b5]/50 px-2 py-1">No bids</div>}
-            {topBids.map((bid, idx) => (
-              <div key={idx} className="flex justify-between items-center text-sm bg-emerald-950/40 px-2 py-1 rounded border-r-2 border-emerald-500">
-                <span className="text-emerald-300 font-bold">${bid.price}</span>
-                <span className="text-white/90">{bid.quantity} tix</span>
-              </div>
-            ))}
+            {topBids.length === 0 && <div className="text-xs text-zinc-400 px-2 py-2 italic">No bids</div>}
+            {topBids.map((bid, idx) => {
+              const pct = Math.min(100, Math.round(((Number(bid.quantity) || 0) / maxQty) * 100));
+              return (
+                <button
+                  type="button"
+                  key={`${bid.price}-${idx}`}
+                  onClick={() => onSelectPrice?.(bid.price)}
+                  className="w-full relative overflow-hidden flex justify-between items-center text-xs bg-zinc-50 hover:bg-zinc-100 px-2.5 py-1.5 rounded border-r-2 border-zinc-800 transition-colors text-left"
+                >
+                  <span
+                    className="absolute inset-y-0 right-0 bg-zinc-300/60 pointer-events-none"
+                    style={{ width: `${pct}%` }}
+                  />
+                  <span className="relative text-zinc-900 font-bold">${bid.price}</span>
+                  <span className="relative text-zinc-500">{bid.quantity} tix</span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>

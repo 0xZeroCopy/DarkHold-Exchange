@@ -7,11 +7,11 @@ export default {
   theme: {
     extend: {
       colors: {
-        themeBg: '#a5a79b',
-        themeWine: '#590907',
-        themeWineDark: '#430605',
-        themeWineHover: '#4d0806',
-        themeCream: '#ebd2b5',
+        themeBg: '#f4f4f5',
+        themePanel: '#ffffff',
+        themeBorder: '#e4e4e7',
+        themeText: '#18181b',
+        themeMuted: '#71717a',
       },
     },
   },
